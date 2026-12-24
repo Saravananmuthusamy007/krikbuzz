@@ -55,10 +55,19 @@ export function MatchCentrePage() {
     loading,
     error,
     wsStatus,
+    chatCursor,
+    chatError,
+    typingUsers,
+    chatHistoryLoading,
     reloadAll,
     refreshScorecard,
     refreshLeaderboard,
     reconnectNow,
+    sendChat,
+    sendTyping,
+    stopTyping,
+    clearChatError,
+    loadOlderMessages,
   } = useLiveMatch(id);
 
   useEffect(() => {
@@ -259,7 +268,21 @@ export function MatchCentrePage() {
       {activeTab === 'chat' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
           <div className="lg:col-span-2">
-            <ChatPanel matchId={id} messages={messages} />
+            <ChatPanel
+              matchId={id}
+              messages={messages}
+              wsStatus={wsStatus}
+              sendChat={sendChat}
+              sendTyping={sendTyping}
+              stopTyping={stopTyping}
+              chatError={chatError}
+              clearChatError={clearChatError}
+              typingUsers={typingUsers}
+              chatHistoryLoading={chatHistoryLoading}
+              chatCursor={chatCursor}
+              loadOlderMessages={loadOlderMessages}
+              loading={loading}
+            />
           </div>
           <AskMatchPanel matchId={id} />
         </div>

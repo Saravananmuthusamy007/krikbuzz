@@ -81,7 +81,8 @@ export const matchService = {
   getLeaderboard: (id) => api.get(`/matches/${id}/leaderboard`).then((r) => r.data),
   submitPrediction: (id, payload) => api.post(`/matches/${id}/predictions`, payload).then((r) => r.data),
   getMyPredictions: (id) => api.get(`/matches/${id}/predictions/me`).then((r) => r.data),
-  getChat: (id) => api.get(`/matches/${id}/chat`).then((r) => r.data),
+  getChat: (id, params = {}) =>
+    api.get(`/matches/${id}/chat`, { params }).then((r) => r.data),
   sendChat: (id, text) => api.post(`/matches/${id}/chat`, { text }).then((r) => r.data),
   askMatch: (id, question) => api.post(`/matches/${id}/ask`, { question }).then((r) => r.data),
   simulate: (id, payload = { action: 'tick' }) => api.post(`/matches/${id}/simulate`, payload).then((r) => r.data),

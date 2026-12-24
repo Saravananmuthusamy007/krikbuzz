@@ -45,6 +45,12 @@ export const chatMessageSchema = z.object({
     .trim()
     .min(1, 'Message cannot be empty')
     .max(500, 'Message must be 500 characters or fewer'),
+  clientMessageId: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9_.:-]+$/, 'Client message ID contains invalid characters')
+    .max(128, 'Client message ID is too long')
+    .optional(),
 });
 
 export const askMatchSchema = z.object({

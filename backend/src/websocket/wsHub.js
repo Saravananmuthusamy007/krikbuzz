@@ -7,7 +7,10 @@ import { logger } from '../utils/logger.js';
 
 const MAX_BUFFERED_BYTES = 2 * 1024 * 1024; // 2 MB backpressure cap
 const MAX_TRACKED_SEQS = 2000;
+const MAX_BUFFERED_EVENTS = 2000;
 const HEARTBEAT_INTERVAL_MS = 25000;
+const MAX_CHAT_TEXT_LENGTH = 500;
+const MAX_CLIENT_MESSAGE_ID_LENGTH = 128;
 
 /**
  * Native WebSocket Hub (ws package — NO Socket.IO).
@@ -27,11 +30,13 @@ export class MatchWebSocketHub {
     fetchBallsSince = (matchId, sinceSeq) => ballRepository.findSince(matchId, sinceSeq, 1000),
     validateMatch = async (matchId) => Boolean(await matchRepository.findById(matchId)),
     redisAdapter = null,
+    chatService = null,
     heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS,
   } = {}) {
     this.fetchBallsSince = fetchBallsSince;
     this.validateMatch = validateMatch;
     this.redisAdapter = redisAdapter;
+    this.chatService = chatService;
     this.heartbeatIntervalMs = heartbeatIntervalMs;
 
     this.wss = null;
@@ -100,8 +105,17 @@ export class MatchWebSocketHub {
 
     // Optional short-lived ticket auth (never accepts long-lived JWT in query string)
     let user = null;
-    if (ticket) {
+    if (ticket !== null) {
       user = verifyWsTicket(ticket);
+      if (!user) {
+        this.sendRaw(ws, {
+          type: 'error',
+          code: 'INVALID_TICKET',
+          message: 'The WebSocket ticket is invalid or expired',
+        });
+        ws.close(1008, 'Invalid WebSocket ticket');
+        return;
+      }
     }
 
     const hasSince = sinceParam !== null && sinceParam !== '';
@@ -135,14 +149,13 @@ export class MatchWebSocketHub {
     });
 
     ws.on('message', (raw) => {
-      try {
-        const msg = JSON.parse(raw.toString());
-        if (msg?.type === 'ping') {
-          this.sendRaw(ws, { type: 'pong', ts: Date.now() });
-        }
-      } catch {
-        // Ignore malformed client messages
-      }
+      this.handleClientMessage(ws, subscriber, raw).catch((err) => {
+        logger.error('WebSocket client message error:', err.message);
+        this.sendChatError(ws, {
+          code: 'INVALID_EVENT',
+          message: 'Unable to process that WebSocket event',
+        });
+      });
     });
 
     ws.on('close', () => {
@@ -204,6 +217,238 @@ export class MatchWebSocketHub {
       matchId,
       lastSeq: subscriber.lastDeliveredSeq,
     });
+
+    await this.sendChatHistory(subscriber);
+  }
+
+  async sendChatHistory(subscriber) {
+    if (!this.chatService || typeof this.chatService.getHistory !== 'function') {
+      return;
+    }
+
+    try {
+      const messages = await this.chatService.getHistory(subscriber.matchId, 50);
+      this.sendRaw(subscriber.ws, {
+        type: 'chat:history',
+        payload: {
+          matchId: subscriber.matchId,
+          messages,
+        },
+      });
+    } catch (err) {
+      logger.error(
+        `Chat history query failed for match=${subscriber.matchId}:`,
+        err.message
+      );
+      this.sendChatError(subscriber.ws, {
+        code: 'CHAT_HISTORY_FAILED',
+        message: 'Chat history is temporarily unavailable',
+      });
+    }
+  }
+
+  async handleClientMessage(ws, subscriber, raw) {
+    let msg;
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch {
+      this.sendChatError(ws, {
+        code: 'INVALID_JSON',
+        message: 'Messages must be valid JSON',
+      });
+      return;
+    }
+
+    if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') {
+      this.sendChatError(ws, {
+        code: 'INVALID_EVENT',
+        message: 'A valid event type is required',
+      });
+      return;
+    }
+
+    if (msg.type === 'ping') {
+      this.sendRaw(ws, { type: 'pong', ts: Date.now() });
+      return;
+    }
+
+    if (msg.type === 'chat:ping') {
+      this.sendRaw(ws, {
+        type: 'chat:pong',
+        payload: { ts: Date.now() },
+      });
+      return;
+    }
+
+    if (msg.type === 'chat:send') {
+      await this.handleChatSend(ws, subscriber, msg.payload);
+      return;
+    }
+
+    if (msg.type === 'chat:typing' || msg.type === 'chat:stop_typing') {
+      this.handleChatTyping(ws, subscriber, msg);
+      return;
+    }
+
+    this.sendChatError(ws, {
+      code: 'UNKNOWN_EVENT',
+      message: `Unsupported WebSocket event: ${msg.type}`,
+    });
+  }
+
+  async handleChatSend(ws, subscriber, payload) {
+    if (!subscriber.user) {
+      this.sendChatError(ws, {
+        code: 'CHAT_AUTH_REQUIRED',
+        message: 'Please log in to send a chat message',
+      });
+      return;
+    }
+
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      this.sendChatError(ws, {
+        code: 'INVALID_CHAT_PAYLOAD',
+        message: 'Chat payload is required',
+      });
+      return;
+    }
+
+    const clientMessageId = String(payload.clientMessageId || '').trim();
+    const rawText = payload.text;
+    if (
+      !clientMessageId ||
+      clientMessageId.length > MAX_CLIENT_MESSAGE_ID_LENGTH ||
+      !/^[A-Za-z0-9_.:-]+$/.test(clientMessageId)
+    ) {
+      this.sendChatError(ws, {
+        code: 'INVALID_CLIENT_MESSAGE_ID',
+        message: 'A valid clientMessageId is required',
+      });
+      return;
+    }
+
+    if (typeof rawText !== 'string') {
+      this.sendChatError(ws, {
+        code: 'INVALID_CHAT_TEXT',
+        message: 'Message text must be a string',
+      });
+      return;
+    }
+
+    const text = rawText
+      .trim()
+      .replace(/[\u0000-\u001F\u007F]/g, ' ')
+      .replace(/\s+/g, ' ');
+
+    if (!text) {
+      this.sendChatError(ws, {
+        code: 'EMPTY_CHAT_MESSAGE',
+        message: 'Message cannot be empty',
+      });
+      return;
+    }
+
+    if (text.length > MAX_CHAT_TEXT_LENGTH) {
+      this.sendChatError(ws, {
+        code: 'CHAT_MESSAGE_TOO_LONG',
+        message: 'Message must be 500 characters or fewer',
+      });
+      return;
+    }
+
+    if (!this.chatService) {
+      this.sendChatError(ws, {
+        code: 'CHAT_UNAVAILABLE',
+        message: 'Chat service is temporarily unavailable',
+      });
+      return;
+    }
+
+    try {
+      const message = await this.chatService.processMessage({
+        matchId: subscriber.matchId,
+        user: subscriber.user,
+        clientMessageId,
+        text,
+      });
+
+      this.sendRaw(ws, {
+        type: 'chat:message_ack',
+        payload: {
+          id: message.id,
+          clientMessageId,
+          matchId: subscriber.matchId,
+          createdAt: message.createdAt,
+          duplicate: message.isDuplicate,
+        },
+      });
+
+      if (!message.isDuplicate) {
+        this.broadcastEvent(subscriber.matchId, {
+          type: 'chat:new_message',
+          payload: message,
+        });
+      }
+    } catch (err) {
+      const code = err.code || 'CHAT_SEND_FAILED';
+      const message =
+        code === 'CHAT_SEND_FAILED'
+          ? 'Unable to send your message. Please try again.'
+          : err.message;
+      this.sendChatError(ws, {
+        code,
+        message,
+        clientMessageId,
+        retryAfterMs: err.retryAfterMs,
+      });
+    }
+  }
+
+  handleChatTyping(ws, subscriber, msg) {
+    if (!subscriber.user) {
+      this.sendChatError(ws, {
+        code: 'CHAT_AUTH_REQUIRED',
+        message: 'Please log in to use chat typing indicators',
+      });
+      return;
+    }
+
+    if (
+      msg.payload !== undefined &&
+      (!msg.payload || typeof msg.payload !== 'object' || Array.isArray(msg.payload))
+    ) {
+      this.sendChatError(ws, {
+        code: 'INVALID_CHAT_PAYLOAD',
+        message: 'Typing payload must be an object',
+      });
+      return;
+    }
+
+    const eventType = msg.type === 'chat:typing' ? 'chat:typing' : 'chat:stop_typing';
+    this.broadcastEvent(
+      subscriber.matchId,
+      {
+        type: eventType,
+        payload: {
+          matchId: subscriber.matchId,
+          userId: subscriber.user.id,
+          senderName: subscriber.user.name,
+        },
+      },
+      { excludeSubscriber: subscriber, buffer: false }
+    );
+  }
+
+  sendChatError(ws, { code, message, clientMessageId = null, retryAfterMs = null }) {
+    this.sendRaw(ws, {
+      type: 'chat:error',
+      payload: {
+        code,
+        message,
+        ...(clientMessageId ? { clientMessageId } : {}),
+        ...(retryAfterMs ? { retryAfterMs } : {}),
+      },
+    });
   }
 
   registerSubscriber(matchId, subscriber) {
@@ -211,6 +456,13 @@ export class MatchWebSocketHub {
       this.rooms.set(matchId, new Set());
     }
     this.rooms.get(matchId).add(subscriber);
+  }
+
+  bufferEvent(subscriber, eventPayload) {
+    if (subscriber.buffer.length >= MAX_BUFFERED_EVENTS) {
+      subscriber.buffer.shift();
+    }
+    subscriber.buffer.push(eventPayload);
   }
 
   unregisterSubscriber(matchId, subscriber) {
@@ -304,7 +556,7 @@ export class MatchWebSocketHub {
     if (room) {
       for (const subscriber of room) {
         if (subscriber.mode === 'buffering') {
-          subscriber.buffer.push({ type: 'ball', seq: Number(ball.seq), ball });
+          this.bufferEvent(subscriber, { type: 'ball', seq: Number(ball.seq), ball });
         } else {
           this.deliverBallToSubscriber(subscriber, ball, false);
         }
@@ -316,12 +568,17 @@ export class MatchWebSocketHub {
     }
   }
 
-  broadcastEvent(matchId, eventPayload, { fromRedis = false } = {}) {
+  broadcastEvent(
+    matchId,
+    eventPayload,
+    { fromRedis = false, excludeSubscriber = null, buffer = true } = {}
+  ) {
     const room = this.rooms.get(matchId);
     if (room) {
       for (const subscriber of room) {
+        if (subscriber === excludeSubscriber) continue;
         if (subscriber.mode === 'buffering') {
-          subscriber.buffer.push(eventPayload);
+          if (buffer) this.bufferEvent(subscriber, eventPayload);
         } else {
           this.sendRaw(subscriber.ws, eventPayload);
         }

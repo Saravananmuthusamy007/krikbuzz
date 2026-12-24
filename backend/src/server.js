@@ -10,6 +10,7 @@ import { CommentaryWorker } from './ai/commentaryService.js';
 import { CricketSimulator } from './simulator/simulatorService.js';
 import { RealMatchSyncService } from './services/realMatchSyncService.js';
 import { cricketApiService } from './services/cricketApiService.js';
+import { createChatService } from './services/chatService.js';
 import { logger } from './utils/logger.js';
 
 async function bootstrap() {
@@ -21,7 +22,8 @@ async function bootstrap() {
   await runSeed();
 
   const redisAdapter = new RedisPubSubAdapter(env.redisUrl);
-  const wsHub = new MatchWebSocketHub({ redisAdapter });
+  const chatService = createChatService();
+  const wsHub = new MatchWebSocketHub({ redisAdapter, chatService });
   await redisAdapter.connect((matchId, payload) => {
     wsHub.handleRemoteEvent(matchId, payload);
   });
@@ -63,6 +65,7 @@ async function bootstrap() {
     getWsHub: () => wsHub,
     realMatchSyncService,
     realMatchApiService: cricketApiService,
+    chatService,
   });
 
   const server = http.createServer(app);

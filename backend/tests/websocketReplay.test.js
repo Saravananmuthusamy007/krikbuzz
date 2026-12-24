@@ -1,6 +1,7 @@
 import http from 'http';
 import WebSocket from 'ws';
 import { MatchWebSocketHub } from '../src/websocket/wsHub.js';
+import { signWsTicket } from '../src/middleware/auth.js';
 
 function makeBall(seq, totalRuns = 1) {
   return {
@@ -139,6 +140,196 @@ describe('WebSocket Hub — Live Broadcast, Replay, Race Safety & 50 Clients', (
       });
     });
     expect(errors.some((e) => e.code === 'MATCH_NOT_FOUND')).toBe(true);
+  });
+
+  test('accepts a valid short-lived ticket and rejects invalid ticket authentication', async () => {
+    const validTicket = signWsTicket({
+      id: 'fan-1',
+      name: 'Fan One',
+      role: 'fan',
+    });
+    const validWs = new WebSocket(
+      `ws://127.0.0.1:${port}/ws?matchId=demo&ticket=${encodeURIComponent(validTicket)}`
+    );
+    const connected = await new Promise((resolve, reject) => {
+      validWs.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'connected') resolve(msg);
+      });
+      validWs.on('error', reject);
+    });
+    expect(connected.authenticated).toBe(true);
+    validWs.close();
+
+    const invalidWs = new WebSocket(
+      `ws://127.0.0.1:${port}/ws?matchId=demo&ticket=invalid-ticket`
+    );
+    const invalidResult = await new Promise((resolve) => {
+      const errors = [];
+      invalidWs.on('message', (raw) => errors.push(JSON.parse(raw.toString())));
+      invalidWs.on('close', (code) => resolve({ code, errors }));
+    });
+    expect(invalidResult.code).toBe(1008);
+    expect(invalidResult.errors.some((e) => e.code === 'INVALID_TICKET')).toBe(true);
+  });
+
+  test('broadcasts authenticated chat events only through the existing match room', async () => {
+    const ticket = signWsTicket({ id: 'fan-1', name: 'Fan One', role: 'fan' });
+    hub.chatService = {
+      processMessage: async ({ matchId, user, clientMessageId, text }) => ({
+        id: 'chat-1',
+        clientMessageId,
+        matchId,
+        userId: user.id,
+        senderName: user.name,
+        text,
+        createdAt: '2026-12-24T06:00:00.000Z',
+      }),
+    };
+
+    const sender = new WebSocket(
+      `ws://127.0.0.1:${port}/ws?matchId=demo&ticket=${encodeURIComponent(ticket)}`
+    );
+    const receiver = new WebSocket(
+      `ws://127.0.0.1:${port}/ws?matchId=demo&ticket=${encodeURIComponent(ticket)}`
+    );
+    await Promise.all([collectUntilReplayDone(sender), collectUntilReplayDone(receiver)]);
+
+    const ackPromise = new Promise((resolve) => {
+      sender.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'chat:message_ack') resolve(msg);
+      });
+    });
+    const receiverPromise = new Promise((resolve) => {
+      receiver.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'chat:new_message') resolve(msg);
+      });
+    });
+
+    sender.send(
+      JSON.stringify({
+        type: 'chat:send',
+        payload: {
+          clientMessageId: 'client-1',
+          text: 'India needs 30 runs!',
+        },
+      })
+    );
+
+    const [ack, broadcast] = await Promise.all([ackPromise, receiverPromise]);
+    expect(ack.payload.clientMessageId).toBe('client-1');
+    expect(broadcast.payload.text).toBe('India needs 30 runs!');
+    expect(broadcast.payload.userId).toBe('fan-1');
+
+    sender.close();
+    receiver.close();
+  });
+
+  test('isolates chat rooms across demo and real matches', async () => {
+    hub.validateMatch = async (matchId) => matchId === 'demo' || matchId === 'cric_real';
+    hub.chatService = {
+      processMessage: async ({ matchId, user, clientMessageId, text }) => ({
+        id: `chat-${matchId}`,
+        clientMessageId,
+        matchId,
+        userId: user.id,
+        senderName: user.name,
+        text,
+        createdAt: '2026-12-24T06:00:00.000Z',
+      }),
+    };
+    const ticket = signWsTicket({ id: 'fan-1', name: 'Fan One', role: 'fan' });
+    const sender = new WebSocket(
+      `ws://127.0.0.1:${port}/ws?matchId=demo&ticket=${encodeURIComponent(ticket)}`
+    );
+    const demoReceiver = new WebSocket(
+      `ws://127.0.0.1:${port}/ws?matchId=demo&ticket=${encodeURIComponent(ticket)}`
+    );
+    const realReceiver = new WebSocket(
+      `ws://127.0.0.1:${port}/ws?matchId=cric_real&ticket=${encodeURIComponent(ticket)}`
+    );
+    await Promise.all([
+      collectUntilReplayDone(sender),
+      collectUntilReplayDone(demoReceiver),
+      collectUntilReplayDone(realReceiver),
+    ]);
+
+    const demoMessagePromise = new Promise((resolve) => {
+      demoReceiver.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'chat:new_message') resolve(msg);
+      });
+    });
+    let realReceived = false;
+    realReceiver.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString());
+      if (msg.type === 'chat:new_message') realReceived = true;
+    });
+
+    sender.send(
+      JSON.stringify({
+        type: 'chat:send',
+        payload: {
+          clientMessageId: 'demo-client',
+          text: 'Demo room only',
+        },
+      })
+    );
+    const demoMessage = await demoMessagePromise;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(demoMessage.payload.matchId).toBe('demo');
+    expect(realReceived).toBe(false);
+    expect(hub.getStats().perMatch.demo).toBe(2);
+    expect(hub.getStats().perMatch.cric_real).toBe(1);
+
+    sender.close();
+    demoReceiver.close();
+    realReceiver.close();
+  });
+
+  test('sends latest chat history after replay and supports match switching', async () => {
+    hub.validateMatch = async (matchId) => matchId === 'demo' || matchId === 'cric_real';
+    hub.chatService = {
+      getHistory: async (matchId) => [
+        {
+          id: `history-${matchId}`,
+          clientMessageId: `client-${matchId}`,
+          matchId,
+          userId: 'fan-1',
+          senderName: 'Fan One',
+          text: `History for ${matchId}`,
+          createdAt: '2026-12-24T06:00:00.000Z',
+        },
+      ],
+    };
+    const ticket = signWsTicket({ id: 'fan-1', name: 'Fan One', role: 'fan' });
+
+    const demoWs = new WebSocket(
+      `ws://127.0.0.1:${port}/ws?matchId=demo&ticket=${encodeURIComponent(ticket)}`
+    );
+    const demoHistory = await new Promise((resolve) => {
+      demoWs.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'chat:history') resolve(msg);
+      });
+    });
+    expect(demoHistory.payload.messages[0].matchId).toBe('demo');
+    demoWs.close();
+
+    const realWs = new WebSocket(
+      `ws://127.0.0.1:${port}/ws?matchId=cric_real&ticket=${encodeURIComponent(ticket)}`
+    );
+    const realHistory = await new Promise((resolve) => {
+      realWs.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'chat:history') resolve(msg);
+      });
+    });
+    expect(realHistory.payload.messages[0].matchId).toBe('cric_real');
+    realWs.close();
   });
 
   test('fans out live deliveries to 50 simultaneous clients under 1 second with no loss', async () => {

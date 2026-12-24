@@ -15,6 +15,7 @@ import { createRealMatchController } from './controllers/realMatchController.js'
 import { moderateChatMessage } from './ai/moderationService.js';
 import { chatUserLimiter } from './middleware/rateLimit.js';
 import { cricketApiService } from './services/cricketApiService.js';
+import { createChatService } from './services/chatService.js';
 
 export function createApp({
   getSimulator = () => null,
@@ -24,6 +25,7 @@ export function createApp({
   realMatchApiService = cricketApiService,
   moderator = moderateChatMessage,
   chatRateLimiter = chatUserLimiter,
+  chatService = null,
 } = {}) {
   const app = express();
 
@@ -61,10 +63,15 @@ export function createApp({
   });
 
   const matchController = createMatchController({ getSimulator, getWsHub });
+  const sharedChatService =
+    chatService ||
+    createChatService({
+      moderator,
+      rateLimiter: chatRateLimiter,
+    });
   const chatController = createChatController({
     getWsHub,
-    moderator,
-    rateLimiter: chatRateLimiter,
+    chatService: sharedChatService,
   });
   const adminController = createAdminController({ getAllSimulators, getWsHub });
   const realMatchController = createRealMatchController({

@@ -1,52 +1,100 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { MessageSquare, Send, ShieldAlert } from 'lucide-react';
-import { matchService } from '../../services/api.js';
+import { MessageSquare, Send, ShieldAlert, Wifi, WifiOff, Loader2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
-import { formatShortTime, extractErrorMessage } from '../../utils/formatters.js';
+import { formatShortTime } from '../../utils/formatters.js';
 import { EmptyState } from '../common/States.jsx';
 
-export function ChatPanel({ matchId = 'demo', messages = [] }) {
+export function ChatPanel({
+  matchId = 'demo',
+  messages = [],
+  wsStatus = { status: 'offline' },
+  sendChat,
+  sendTyping,
+  stopTyping,
+  chatError,
+  clearChatError,
+  typingUsers = [],
+  chatHistoryLoading = false,
+  chatCursor = null,
+  loadOlderMessages,
+  loading = false,
+}) {
   const { user, isAuthenticated } = useAuth();
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [modFeedback, setModFeedback] = useState(null);
   const bottomRef = useRef(null);
+  const typingTimerRef = useRef(null);
+
+  const isLive = wsStatus.status === 'live';
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length]);
 
-  const handleSend = async (e) => {
+  useEffect(() => {
+    if (!chatError) return;
+    const message =
+      chatError.code === 'MODERATION_BLOCKED'
+        ? `Blocked by moderation: ${chatError.reason || chatError.message}`
+        : chatError.message || 'Unable to send chat message.';
+    setModFeedback({
+      type: chatError.code === 'MODERATION_BLOCKED' ? 'moderation' : 'error',
+      text: message,
+    });
+    toast.error(message);
+    clearChatError?.();
+  }, [chatError, clearChatError]);
+
+  useEffect(
+    () => () => {
+      if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+    },
+    []
+  );
+
+  const handleSend = (e) => {
     e.preventDefault();
     const trimmed = text.trim();
-    if (!trimmed || !isAuthenticated) return;
+    if (!trimmed || !isAuthenticated || !isLive) return;
 
     setModFeedback(null);
     setSending(true);
-    try {
-      await matchService.sendChat(matchId, trimmed);
+    stopTyping?.();
+    if (typingTimerRef.current) {
+      clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = null;
+    }
+
+    const sent = sendChat?.(trimmed);
+    if (sent) {
       setText('');
-    } catch (err) {
-      const status = err?.response?.status;
-      const reason = err?.response?.data?.reason;
-      const msg = extractErrorMessage(err, 'Failed to send message.');
-      if (status === 422) {
-        setModFeedback({
-          type: 'moderation',
-          text: reason ? `Blocked by moderation: ${reason}` : msg,
-        });
-        toast.error('Message blocked by AI moderation');
-      } else if (status === 429) {
-        setModFeedback({ type: 'rate', text: msg });
-        toast.error('Rate limit reached (max 5 messages / 10s)');
-      } else {
-        setModFeedback({ type: 'error', text: msg });
-        toast.error(msg);
+    } else {
+      const message = 'Chat is disconnected. Please wait for reconnection.';
+      setModFeedback({ type: 'error', text: message });
+      toast.error(message);
+    }
+    setSending(false);
+  };
+
+  const handleTextChange = (e) => {
+    const value = e.target.value;
+    setText(value);
+    if (value.trim()) {
+      sendTyping?.();
+      if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = setTimeout(() => {
+        stopTyping?.();
+        typingTimerRef.current = null;
+      }, 1400);
+    } else {
+      stopTyping?.();
+      if (typingTimerRef.current) {
+        clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = null;
       }
-    } finally {
-      setSending(false);
     }
   };
 
@@ -55,13 +103,35 @@ export function ChatPanel({ matchId = 'demo', messages = [] }) {
       <div className="px-4 py-3 border-b border-navy-700/80 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <MessageSquare className="w-4 h-4 text-pitch-400" />
-          <h2 className="text-sm font-bold text-white">Live Fan Chat</h2>
+          <h2 className="text-sm font-bold text-white">Live Fan Chat · {matchId}</h2>
         </div>
-        <span className="text-[11px] text-slate-400 font-medium">AI moderated • 5 msg / 10s</span>
+        <span
+          className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+            isLive ? 'text-pitch-400' : 'text-slate-400'
+          }`}
+        >
+          {isLive ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
+          {isLive ? 'Live' : wsStatus.status}
+        </span>
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
-        {messages.length === 0 ? (
+        {chatCursor && (
+          <button
+            type="button"
+            onClick={loadOlderMessages}
+            disabled={chatHistoryLoading}
+            className="mx-auto block text-[11px] text-pitch-400 hover:text-pitch-300 disabled:text-slate-500"
+          >
+            {chatHistoryLoading ? 'Loading older messages...' : 'Load older messages'}
+          </button>
+        )}
+        {loading && messages.length === 0 ? (
+          <div className="h-full flex items-center justify-center text-xs text-slate-400">
+            <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+            Loading chat history...
+          </div>
+        ) : messages.length === 0 ? (
           <EmptyState
             title="Start the conversation"
             description="Cheer for your team or discuss the last delivery. All messages are screened by AI moderation."
@@ -72,11 +142,13 @@ export function ChatPanel({ matchId = 'demo', messages = [] }) {
             const isMine = user && msg.userId === user.id;
             return (
               <div
-                key={msg.id}
+                key={msg.id || msg.clientMessageId}
                 className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
               >
                 <div className="flex items-center gap-2 mb-1 text-[11px]">
-                  <span className="font-semibold text-slate-300">{msg.userName}</span>
+                  <span className="font-semibold text-slate-300">
+                    {msg.senderName || msg.userName}
+                  </span>
                   {msg.userRole === 'admin' && (
                     <span className="px-1 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] font-bold uppercase">
                       Admin
@@ -97,6 +169,11 @@ export function ChatPanel({ matchId = 'demo', messages = [] }) {
             );
           })
         )}
+        {typingUsers.length > 0 && (
+          <div className="text-[11px] text-slate-400 italic">
+            {typingUsers.map((typingUser) => typingUser.senderName).join(', ')} typing...
+          </div>
+        )}
         <div ref={bottomRef} />
       </div>
 
@@ -113,7 +190,7 @@ export function ChatPanel({ matchId = 'demo', messages = [] }) {
             <input
               type="text"
               value={text}
-              onChange={(e) => setText(e.target.value)}
+              onChange={handleTextChange}
               placeholder="Say something about the match..."
               maxLength={500}
               className="input-field flex-1"
@@ -121,7 +198,7 @@ export function ChatPanel({ matchId = 'demo', messages = [] }) {
             />
             <button
               type="submit"
-              disabled={sending || !text.trim()}
+              disabled={sending || !text.trim() || !isLive}
               className="btn-primary shrink-0 px-3.5 py-2.5"
               aria-label="Send message"
             >

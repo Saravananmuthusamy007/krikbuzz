@@ -4,6 +4,21 @@ import { matchService } from '../services/api.js';
 import { MatchWebSocketClient } from '../websocket/wsClient.js';
 import { useAuth } from '../context/AuthContext.jsx';
 
+function mergeChatMessages(...lists) {
+  const messages = new Map();
+  for (const list of lists) {
+    for (const message of list || []) {
+      const key = message.id || `client:${message.clientMessageId}`;
+      if (!messages.has(key)) {
+        messages.set(key, message);
+      }
+    }
+  }
+  return Array.from(messages.values()).sort(
+    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+  );
+}
+
 /**
  * Custom hook that loads authoritative initial state from REST API,
  * connects via native WebSocket with `since=<lastSeq>` replay,
@@ -16,6 +31,10 @@ export function useLiveMatch(matchId = 'demo') {
   const [balls, setBalls] = useState([]);
   const [leaderboard, setLeaderboard] = useState([]);
   const [messages, setMessages] = useState([]);
+  const [chatCursor, setChatCursor] = useState(null);
+  const [chatError, setChatError] = useState(null);
+  const [typingUsers, setTypingUsers] = useState([]);
+  const [chatHistoryLoading, setChatHistoryLoading] = useState(true);
   const [summaries, setSummaries] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -25,6 +44,7 @@ export function useLiveMatch(matchId = 'demo') {
   const refreshTimerRef = useRef(null);
   const getWsTicketRef = useRef(getWsTicket);
   const isAuthRef = useRef(isAuthenticated);
+  const typingTimersRef = useRef(new Map());
   getWsTicketRef.current = getWsTicket;
   isAuthRef.current = isAuthenticated;
 
@@ -65,7 +85,8 @@ export function useLiveMatch(matchId = 'demo') {
       const fetchedBalls = ballsData.balls || [];
       setBalls(fetchedBalls);
       setLeaderboard(lbData.leaderboard || []);
-      setMessages(chatData.messages || []);
+      setMessages((prev) => mergeChatMessages(chatData.messages || [], prev));
+      setChatCursor(chatData.nextCursor || null);
 
       const maxSeq = Math.max(
         Number(matchData.lastSeq || 0),
@@ -85,6 +106,11 @@ export function useLiveMatch(matchId = 'demo') {
 
   useEffect(() => {
     let cancelled = false;
+    setMessages([]);
+    setChatCursor(null);
+    setChatError(null);
+    setTypingUsers([]);
+    setChatHistoryLoading(true);
 
     async function init() {
       const initialSeq = await reloadAll();
@@ -95,7 +121,10 @@ export function useLiveMatch(matchId = 'demo') {
         initialSeq,
         getTicket: () => (isAuthRef.current ? getWsTicketRef.current() : Promise.resolve(null)),
         onStatusChange: (statusObj) => {
-          if (!cancelled) setWsStatus(statusObj);
+          if (!cancelled) {
+            setWsStatus(statusObj);
+            if (statusObj.status === 'live') setChatHistoryLoading(false);
+          }
         },
         onEvent: (event) => {
           if (cancelled) return;
@@ -138,11 +167,44 @@ export function useLiveMatch(matchId = 'demo') {
               };
             });
             scheduleScorecardRefresh();
-          } else if (event.type === 'chat' && event.message) {
-            setMessages((prev) => {
-              if (prev.some((m) => m.id === event.message.id)) return prev;
-              return [...prev, event.message].slice(-120);
+          } else if (
+            (event.type === 'chat:new_message' || event.type === 'chat') &&
+            (event.payload || event.message)
+          ) {
+            const message = event.payload || event.message;
+            setMessages((prev) => mergeChatMessages(prev, [message]).slice(-120));
+          } else if (event.type === 'chat:history' && Array.isArray(event.payload?.messages)) {
+            const history = event.payload.messages;
+            setMessages((prev) => mergeChatMessages(history, prev).slice(-120));
+            const oldest = history[0];
+            setChatCursor(
+              history.length === 50 && oldest
+                ? { before: oldest.createdAt, beforeId: oldest.id }
+                : null
+            );
+            setChatHistoryLoading(false);
+          } else if (event.type === 'chat:error' && event.payload) {
+            setChatError(event.payload);
+          } else if (event.type === 'chat:typing' && event.payload?.userId) {
+            const { userId, senderName } = event.payload;
+            setTypingUsers((prev) => {
+              const filtered = prev.filter((user) => user.userId !== userId);
+              return [...filtered, { userId, senderName }];
             });
+            const existingTimer = typingTimersRef.current.get(userId);
+            if (existingTimer) clearTimeout(existingTimer);
+            const timer = setTimeout(() => {
+              typingTimersRef.current.delete(userId);
+              setTypingUsers((prev) => prev.filter((user) => user.userId !== userId));
+            }, 2500);
+            typingTimersRef.current.set(userId, timer);
+          } else if (event.type === 'chat:stop_typing' && event.payload?.userId) {
+            const timer = typingTimersRef.current.get(event.payload.userId);
+            if (timer) clearTimeout(timer);
+            typingTimersRef.current.delete(event.payload.userId);
+            setTypingUsers((prev) =>
+              prev.filter((user) => user.userId !== event.payload.userId)
+            );
           } else if (event.type === 'leaderboard_update' && Array.isArray(event.leaderboard)) {
             setLeaderboard(event.leaderboard);
           } else if (event.type === 'prediction_scored' && event.result) {
@@ -178,6 +240,10 @@ export function useLiveMatch(matchId = 'demo') {
         clearTimeout(refreshTimerRef.current);
         refreshTimerRef.current = null;
       }
+      for (const timer of typingTimersRef.current.values()) {
+        clearTimeout(timer);
+      }
+      typingTimersRef.current.clear();
       if (wsRef.current) {
         wsRef.current.disconnect();
         wsRef.current = null;
@@ -191,6 +257,49 @@ export function useLiveMatch(matchId = 'demo') {
       wsRef.current.connect();
     }
   }, []);
+
+  const sendChat = useCallback((text) => {
+    const clientMessageId = wsRef.current?.sendChat(text);
+    if (!clientMessageId) {
+      setChatError({
+        code: 'CHAT_DISCONNECTED',
+        message: 'Chat is disconnected. Please wait for reconnection.',
+      });
+      return false;
+    }
+    return true;
+  }, []);
+
+  const sendTyping = useCallback(() => {
+    wsRef.current?.sendTyping();
+  }, []);
+
+  const stopTyping = useCallback(() => {
+    wsRef.current?.sendStopTyping();
+  }, []);
+
+  const clearChatError = useCallback(() => setChatError(null), []);
+
+  const loadOlderMessages = useCallback(async () => {
+    if (!chatCursor || chatHistoryLoading) return;
+    setChatHistoryLoading(true);
+    try {
+      const data = await matchService.getChat(matchId, {
+        limit: 50,
+        before: chatCursor.before,
+        beforeId: chatCursor.beforeId,
+      });
+      setMessages((prev) => mergeChatMessages(data.messages || [], prev).slice(-120));
+      setChatCursor(data.nextCursor || null);
+    } catch {
+      setChatError({
+        code: 'CHAT_HISTORY_FAILED',
+        message: 'Unable to load older chat messages.',
+      });
+    } finally {
+      setChatHistoryLoading(false);
+    }
+  }, [matchId, chatCursor, chatHistoryLoading]);
 
   const refreshLeaderboard = useCallback(async () => {
     try {
@@ -210,9 +319,18 @@ export function useLiveMatch(matchId = 'demo') {
     loading,
     error,
     wsStatus,
+    chatCursor,
+    chatError,
+    typingUsers,
+    chatHistoryLoading,
     reloadAll,
     refreshScorecard,
     refreshLeaderboard,
     reconnectNow,
+    sendChat,
+    sendTyping,
+    stopTyping,
+    clearChatError,
+    loadOlderMessages,
   };
 }

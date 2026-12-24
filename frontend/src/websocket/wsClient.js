@@ -54,6 +54,37 @@ export class MatchWebSocketClient {
     }
   }
 
+  sendEvent(type, payload = {}) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    try {
+      this.ws.send(JSON.stringify({ type, payload }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  sendChat(text) {
+    const clientMessageId =
+      globalThis.crypto?.randomUUID?.() ||
+      `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const sent = this.sendEvent('chat:send', {
+      clientMessageId,
+      text,
+    });
+    return sent ? clientMessageId : null;
+  }
+
+  sendTyping() {
+    return this.sendEvent('chat:typing');
+  }
+
+  sendStopTyping() {
+    return this.sendEvent('chat:stop_typing');
+  }
+
   async connect() {
     if (this.closedManually) return;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
