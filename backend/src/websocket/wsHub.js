@@ -4,6 +4,8 @@ import { ballRepository } from '../repositories/ballRepository.js';
 import { matchRepository } from '../repositories/matchRepository.js';
 import { verifyWsTicket } from '../middleware/auth.js';
 import { logger } from '../utils/logger.js';
+import { randomUUID } from 'crypto';
+import { SlidingWindowLimiter } from '../middleware/rateLimit.js';
 
 const MAX_BUFFERED_BYTES = 2 * 1024 * 1024; // 2 MB backpressure cap
 const MAX_TRACKED_SEQS = 2000;
@@ -11,6 +13,34 @@ const MAX_BUFFERED_EVENTS = 2000;
 const HEARTBEAT_INTERVAL_MS = 25000;
 const MAX_CHAT_TEXT_LENGTH = 500;
 const MAX_CLIENT_MESSAGE_ID_LENGTH = 128;
+export const ALLOWED_MATCH_REACTIONS = ['❤️','🔥','😍','👏','😂','😮','😢','🏏','💪','🙌','💯','😡'];
+
+export function getCricketCelebration(ball) {
+  if (!ball || typeof ball !== 'object') return null;
+  if (Boolean(ball.isWicket)) {
+    return {
+      kind: 'wicket',
+      title: 'WICKET!',
+      emojis: ['😱', '😭', '💔', '🔥', '👏'],
+    };
+  }
+  const batterRuns = Number(ball.batterRuns || 0);
+  if (batterRuns === 6) {
+    return {
+      kind: 'six',
+      title: 'SIX!',
+      emojis: ['🚀', '🔥', '🤯', '💪', '🎆'],
+    };
+  }
+  if (batterRuns === 4) {
+    return {
+      kind: 'four',
+      title: 'FOUR!',
+      emojis: ['🎉', '👏', '💥', '🔥'],
+    };
+  }
+  return null;
+}
 
 /**
  * Native WebSocket Hub (ws package — NO Socket.IO).
@@ -44,6 +74,8 @@ export class MatchWebSocketHub {
     /** @type {Map<string, Set<object>>} */
     this.rooms = new Map();
     this.totalBroadcasts = 0;
+    this.reactionLimiter = new SlidingWindowLimiter(10, 10000);
+    this.celebratedDeliveries = new Set();
   }
 
   attach(server) {
@@ -143,6 +175,19 @@ export class MatchWebSocketHub {
 
     // STEP 1: Register BEFORE querying historical balls (prevents gap race condition!)
     this.registerSubscriber(matchId, subscriber);
+    this.sendRaw(ws, {
+      type: 'room_joined',
+      payload: {
+        matchId,
+        onlineUsers: this.getRoomSize(matchId),
+      },
+    });
+    if (user) {
+      this.broadcastEvent(matchId, {
+        type: 'user_joined',
+        payload: { matchId, userId: user.id, senderName: user.name, onlineUsers: this.getRoomSize(matchId) },
+      }, { excludeSubscriber: subscriber, buffer: false });
+    }
 
     ws.on('pong', () => {
       subscriber.isAlive = true;
@@ -159,11 +204,13 @@ export class MatchWebSocketHub {
     });
 
     ws.on('close', () => {
-      this.unregisterSubscriber(matchId, subscriber);
+      this.unregisterSubscriber(subscriber.matchId, subscriber);
+      this.broadcastUserLeft(subscriber);
     });
 
     ws.on('error', () => {
-      this.unregisterSubscriber(matchId, subscriber);
+      this.unregisterSubscriber(subscriber.matchId, subscriber);
+      this.broadcastUserLeft(subscriber);
     });
 
     this.sendRaw(ws, {
@@ -285,8 +332,36 @@ export class MatchWebSocketHub {
       return;
     }
 
+    if (msg.type === 'send_chat_message') {
+      await this.handleChatSend(ws, subscriber, msg.payload);
+      return;
+    }
+
+    if (msg.type === 'send_match_reaction') {
+      await this.handleMatchReaction(ws, subscriber, msg.payload);
+      return;
+    }
+
+    if (msg.type === 'join_match_room') {
+      await this.handleJoinMatchRoom(ws, subscriber, msg.payload);
+      return;
+    }
+
+    if (msg.type === 'leave_match_room') {
+      await this.handleLeaveMatchRoom(ws, subscriber, msg.payload);
+      return;
+    }
+
     if (msg.type === 'chat:typing' || msg.type === 'chat:stop_typing') {
       this.handleChatTyping(ws, subscriber, msg);
+      return;
+    }
+
+    if (msg.type === 'typing_start' || msg.type === 'typing_stop') {
+      this.handleChatTyping(ws, subscriber, {
+        type: msg.type === 'typing_start' ? 'chat:typing' : 'chat:stop_typing',
+        payload: msg.payload,
+      });
       return;
     }
 
@@ -404,6 +479,54 @@ export class MatchWebSocketHub {
     }
   }
 
+  async handleMatchReaction(ws, subscriber, payload) {
+    if (!subscriber.user) {
+      this.sendReactionError(ws, 'REACTION_AUTH_REQUIRED', 'Please log in to send match reactions');
+      return;
+    }
+    if (!subscriber.matchId) {
+      this.sendReactionError(ws, 'REACTION_ROOM_REQUIRED', 'Join a match room before reacting');
+      return;
+    }
+    if (!payload || typeof payload !== 'object') {
+      this.sendReactionError(ws, 'INVALID_REACTION_PAYLOAD', 'Reaction payload is required');
+      return;
+    }
+    const emoji = String(payload.emoji || '').trim();
+    if (!ALLOWED_MATCH_REACTIONS.includes(emoji)) {
+      this.sendReactionError(ws, 'INVALID_REACTION', 'Unsupported cricket reaction');
+      return;
+    }
+    if (payload.matchId && String(payload.matchId) !== subscriber.matchId) {
+      this.sendReactionError(ws, 'REACTION_WRONG_ROOM', 'Reaction is for a different match room');
+      return;
+    }
+
+    const limit = this.reactionLimiter.check(`${subscriber.matchId}:${subscriber.user.id}`);
+    if (!limit.allowed) {
+      this.sendReactionError(ws, 'REACTION_RATE_LIMITED', 'Too many reactions. Please slow down.', Math.ceil(limit.retryAfterMs));
+      return;
+    }
+
+    this.broadcastEvent(subscriber.matchId, {
+      type: 'new_match_reaction',
+      payload: {
+        matchId: subscriber.matchId,
+        emoji,
+        userId: subscriber.user.id,
+        timestamp: new Date().toISOString(),
+        reactionId: randomUUID(),
+      },
+    });
+  }
+
+  sendReactionError(ws, code, message, retryAfterMs = null) {
+    this.sendRaw(ws, {
+      type: 'reaction_error',
+      payload: { code, message, ...(retryAfterMs ? { retryAfterMs } : {}) },
+    });
+  }
+
   handleChatTyping(ws, subscriber, msg) {
     if (!subscriber.user) {
       this.sendChatError(ws, {
@@ -439,6 +562,71 @@ export class MatchWebSocketHub {
     );
   }
 
+  async handleJoinMatchRoom(ws, subscriber, payload) {
+    const matchId = String(payload?.matchId || '').trim();
+    if (!matchId) {
+      this.sendChatError(ws, { code: 'INVALID_MATCH', message: 'matchId is required' });
+      return;
+    }
+    if (!(await this.validateMatch(matchId))) {
+      this.sendChatError(ws, { code: 'MATCH_NOT_FOUND', message: `Match "${matchId}" not found` });
+      return;
+    }
+
+    if (subscriber.matchId !== matchId) {
+      this.unregisterSubscriber(subscriber.matchId, subscriber);
+      this.broadcastUserLeft(subscriber);
+      subscriber.matchId = matchId;
+      subscriber.mode = 'live';
+      this.registerSubscriber(matchId, subscriber);
+      if (subscriber.user) {
+        this.broadcastEvent(matchId, {
+          type: 'user_joined',
+          payload: {
+            matchId,
+            userId: subscriber.user.id,
+            senderName: subscriber.user.name,
+            onlineUsers: this.getRoomSize(matchId),
+          },
+        }, { excludeSubscriber: subscriber, buffer: false });
+      }
+    }
+
+    this.sendRaw(ws, {
+      type: 'room_joined',
+      payload: { matchId, onlineUsers: this.getRoomSize(matchId) },
+    });
+    await this.sendChatHistory(subscriber);
+  }
+
+  handleLeaveMatchRoom(ws, subscriber, payload) {
+    const requestedMatchId = payload?.matchId ? String(payload.matchId) : subscriber.matchId;
+    if (subscriber.matchId !== requestedMatchId) {
+      this.sendChatError(ws, { code: 'NOT_IN_ROOM', message: 'You are not in that match room' });
+      return;
+    }
+    this.unregisterSubscriber(subscriber.matchId, subscriber);
+    this.broadcastUserLeft(subscriber);
+    subscriber.matchId = '';
+    this.sendRaw(ws, {
+      type: 'room_left',
+      payload: { matchId: requestedMatchId, onlineUsers: this.getRoomSize(requestedMatchId) },
+    });
+  }
+
+  broadcastUserLeft(subscriber) {
+    if (!subscriber.user || !subscriber.matchId) return;
+    this.broadcastEvent(subscriber.matchId, {
+      type: 'user_left',
+      payload: {
+        matchId: subscriber.matchId,
+        userId: subscriber.user.id,
+        senderName: subscriber.user.name,
+        onlineUsers: this.getRoomSize(subscriber.matchId),
+      },
+    }, { buffer: false });
+  }
+
   sendChatError(ws, { code, message, clientMessageId = null, retryAfterMs = null }) {
     this.sendRaw(ws, {
       type: 'chat:error',
@@ -456,6 +644,10 @@ export class MatchWebSocketHub {
       this.rooms.set(matchId, new Set());
     }
     this.rooms.get(matchId).add(subscriber);
+  }
+
+  getRoomSize(matchId) {
+    return this.rooms.get(matchId)?.size || 0;
   }
 
   bufferEvent(subscriber, eventPayload) {
@@ -566,6 +758,38 @@ export class MatchWebSocketHub {
     if (!fromRedis && this.redisAdapter?.enabled) {
       this.redisAdapter.publish(matchId, { type: 'ball', ball });
     }
+
+    this.broadcastCricketCelebration(matchId, ball, fromRedis);
+  }
+
+  broadcastCricketCelebration(matchId, ball, fromRedis = false) {
+    const celebration = getCricketCelebration(ball);
+    if (!celebration) return;
+
+    const deliveryId = String(ball.id || ball.externalBallKey || `${ball.matchId}:${ball.seq}`);
+    const dedupeKey = `${matchId}:${deliveryId}`;
+    if (this.celebratedDeliveries.has(dedupeKey)) return;
+    this.celebratedDeliveries.add(dedupeKey);
+    if (this.celebratedDeliveries.size > 2000) {
+      const oldest = this.celebratedDeliveries.values().next().value;
+      this.celebratedDeliveries.delete(oldest);
+    }
+
+    this.broadcastEvent(
+      matchId,
+      {
+        type: 'cricket_celebration',
+        payload: {
+          matchId,
+          deliveryId,
+          seq: Number(ball.seq),
+          kind: celebration.kind,
+          title: celebration.title,
+          emojis: celebration.emojis,
+        },
+      },
+      { fromRedis }
+    );
   }
 
   broadcastEvent(

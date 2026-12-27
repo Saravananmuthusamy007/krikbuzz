@@ -85,6 +85,14 @@ export class MatchWebSocketClient {
     return this.sendEvent('chat:stop_typing');
   }
 
+  joinMatchRoom(matchId) {
+    return this.sendEvent('join_match_room', { matchId });
+  }
+
+  leaveMatchRoom(matchId) {
+    return this.sendEvent('leave_match_room', { matchId });
+  }
+
   async connect() {
     if (this.closedManually) return;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {

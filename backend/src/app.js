@@ -16,6 +16,7 @@ import { moderateChatMessage } from './ai/moderationService.js';
 import { chatUserLimiter } from './middleware/rateLimit.js';
 import { cricketApiService } from './services/cricketApiService.js';
 import { createChatService } from './services/chatService.js';
+import { createAiRouter } from './routes/aiRoutes.js';
 
 export function createApp({
   getSimulator = () => null,
@@ -81,6 +82,7 @@ export function createApp({
 
   app.use('/api/auth', createAuthRouter());
   app.use('/api/real-matches', createRealMatchRouter({ realMatchController }));
+  app.use('/api/ai', createAiRouter());
   app.use('/api/matches', createMatchRouter({ matchController, chatController }));
   app.use('/api/admin', createAdminRouter({ adminController }));
 

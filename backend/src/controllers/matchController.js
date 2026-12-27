@@ -3,7 +3,7 @@ import { ballRepository } from '../repositories/ballRepository.js';
 import { predictionRepository } from '../repositories/predictionRepository.js';
 import { predictionService } from '../services/predictionService.js';
 import { buildMatchScorecard } from '../services/scoreService.js';
-import { answerMatchQuestion } from '../ai/askMatchService.js';
+import { chatWithMatchAssistant } from '../ai/askMatchService.js';
 import { AppError } from '../utils/errors.js';
 
 export function createMatchController({ getSimulator, getWsHub }) {
@@ -177,7 +177,7 @@ export function createMatchController({ getSimulator, getWsHub }) {
 
     async askMatch(req, res) {
       const { id } = req.params;
-      const { question } = req.body;
+      const { question, conversationId } = req.body;
 
       const match = await matchRepository.findById(id);
       if (!match) {
@@ -185,13 +185,21 @@ export function createMatchController({ getSimulator, getWsHub }) {
       }
 
       const cycleBalls = await ballRepository.findByCycle(id, Number(match.match_cycle || 1));
-      const result = await answerMatchQuestion({ match, cycleBalls, question });
+      const result = await chatWithMatchAssistant({
+        match,
+        cycleBalls,
+        message: question,
+        conversationId,
+      });
 
       return res.status(200).json({
         answer: result.answer,
         intent: result.intent,
         grounded: result.grounded,
         source: result.source,
+        conversationId: result.conversationId,
+        contextType: result.contextType,
+        timestamp: new Date().toISOString(),
       });
     },
 

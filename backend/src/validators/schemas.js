@@ -57,8 +57,19 @@ export const askMatchSchema = z.object({
   question: z
     .string({ required_error: 'Question is required' })
     .trim()
-    .min(3, 'Question must be at least 3 characters')
+    .min(1, 'Question cannot be empty')
     .max(300, 'Question must be 300 characters or fewer'),
+  conversationId: z.string().trim().regex(/^[A-Za-z0-9_.:-]+$/).max(128).nullable().optional(),
+});
+
+export const aiChatSchema = z.object({
+  message: z
+    .string({ required_error: 'Message is required' })
+    .trim()
+    .min(1, 'Message cannot be empty')
+    .max(300, 'Message must be 300 characters or fewer'),
+  matchId: z.string().trim().min(1).max(64).optional(),
+  conversationId: z.string().trim().regex(/^[A-Za-z0-9_.:-]+$/).max(128).nullable().optional(),
 });
 
 export const simulateControlSchema = z

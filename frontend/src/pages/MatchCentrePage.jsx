@@ -27,6 +27,7 @@ import { LeaderboardPanel } from '../components/leaderboard/LeaderboardPanel.jsx
 import { ChatPanel } from '../components/chat/ChatPanel.jsx';
 import { AskMatchPanel } from '../components/assistant/AskMatchPanel.jsx';
 import { LoadingSpinner, ErrorState } from '../components/common/States.jsx';
+import { MatchReactionBar } from '../components/common/MatchReactionBar.jsx';
 
 const TABS = [
   { id: 'overview', label: 'Live Centre', icon: Activity },
@@ -68,6 +69,9 @@ export function MatchCentrePage() {
     stopTyping,
     clearChatError,
     loadOlderMessages,
+    reactionBursts,
+    celebrationBursts,
+    sendReaction,
   } = useLiveMatch(id);
 
   useEffect(() => {
@@ -288,6 +292,13 @@ export function MatchCentrePage() {
         </div>
       )}
       {activeTab === 'ask' && <AskMatchPanel matchId={id} />}
+      {scorecard?.match?.status !== 'completed' && (
+        <MatchReactionBar
+          bursts={reactionBursts}
+          celebrations={celebrationBursts}
+          onReact={sendReaction}
+        />
+      )}
     </div>
   );
 }

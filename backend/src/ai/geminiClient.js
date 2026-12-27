@@ -24,6 +24,19 @@ export function getGeminiClient() {
   return aiClient;
 }
 
+export function extractGeminiText(response) {
+  const candidates = Array.isArray(response?.candidates) ? response.candidates : [];
+  return candidates
+    .flatMap((candidate) => {
+      const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
+      return parts
+        .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+        .filter(Boolean);
+    })
+    .join('\n')
+    .trim();
+}
+
 export async function generateGeminiText(prompt, { maxOutputTokens = 160, temperature = 0.4, timeoutMs = 8000 } = {}) {
   const client = getGeminiClient();
   if (!client) return null;
@@ -48,8 +61,12 @@ export async function generateGeminiText(prompt, { maxOutputTokens = 160, temper
     });
 
     const response = await Promise.race([requestPromise, timeoutPromise]);
-    const text = response?.text?.trim?.();
-    return text || null;
+    const text = extractGeminiText(response);
+    if (!text) {
+      logger.warn('Gemini returned no text content.');
+      return null;
+    }
+    return text;
   } catch (err) {
     logger.warn('Gemini generation failed; using fallback:', err.message);
     return null;

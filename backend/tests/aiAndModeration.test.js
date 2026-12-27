@@ -6,9 +6,11 @@ import {
 import { moderateChatMessage } from '../src/ai/moderationService.js';
 import {
   answerMatchQuestion,
+  chatWithMatchAssistant,
   UNSUPPORTED_RESPONSE,
   validateNumericGrounding,
 } from '../src/ai/askMatchService.js';
+import { extractGeminiText } from '../src/ai/geminiClient.js';
 
 const sampleBall = {
   id: 'b-1',
@@ -27,6 +29,17 @@ const sampleBall = {
 };
 
 describe('AI Commentary & Async Queue', () => {
+  test('safely extracts Gemini text when candidates or text parts are null', () => {
+    expect(extractGeminiText({
+      candidates: [
+        { content: { parts: [{ text: null }, { text: 'Hello' }] } },
+        { content: { parts: null } },
+      ],
+    })).toBe('Hello');
+    expect(extractGeminiText({ candidates: [{ content: { parts: [{ text: null }] } }] })).toBe('');
+    expect(extractGeminiText(null)).toBe('');
+  });
+
   test('generates accurate deterministic fallback commentary', () => {
     expect(generateFallbackCommentary(sampleBall)).toMatch(/SIX/i);
     expect(generateFallbackCommentary({ ...sampleBall, isWicket: true, wicketType: 'bowled' })).toMatch(/bowled/i);
@@ -144,6 +157,63 @@ describe('Grounded Ask the Match AI Assistant', () => {
   test('refuses unsupported questions strictly', async () => {
     const weather = await answerMatchQuestion({ match, cycleBalls: balls, question: 'What is the weather forecast tomorrow?', useGemini: false });
     expect(weather.answer).toBe(UNSUPPORTED_RESPONSE);
+  });
+
+  test('handles general conversation and follow-up match context', async () => {
+    const greeting = await chatWithMatchAssistant({
+      match,
+      cycleBalls: balls,
+      message: 'Hi',
+      useGemini: true,
+      aiGenerator: async () => 'Hello! Ready to talk cricket?',
+    });
+    expect(greeting.answer).toContain('Hello');
+    expect(greeting.conversationId).toBeTruthy();
+
+    const top = await chatWithMatchAssistant({
+      match,
+      cycleBalls: balls,
+      message: 'Who is the top scorer?',
+      conversationId: greeting.conversationId,
+      useGemini: false,
+    });
+    expect(top.answer).toContain('Aarav Sharma');
+
+    const followUp = await chatWithMatchAssistant({
+      match,
+      cycleBalls: balls,
+      message: 'How many balls did he face?',
+      conversationId: greeting.conversationId,
+      useGemini: false,
+    });
+    expect(followUp.answer).toContain('Aarav Sharma');
+    expect(followUp.answer).toContain('3');
+  });
+
+  test('returns a friendly non-null answer when Gemini is unavailable', async () => {
+    const result = await chatWithMatchAssistant({
+      match,
+      cycleBalls: balls,
+      message: 'What is LBW?',
+      conversationId: `failure-${Date.now()}`,
+      useGemini: true,
+      aiGenerator: async () => null,
+    });
+    expect(typeof result.answer).toBe('string');
+    expect(result.answer).toMatch(/temporarily unavailable/i);
+    expect(result.source).toBe('error');
+  });
+
+  test('answers current score from the stored match row when ball data is unavailable', async () => {
+    const result = await chatWithMatchAssistant({
+      match: { ...match, total_runs: 42, total_wickets: 2, current_over: '7.3', legal_balls: 45 },
+      cycleBalls: [],
+      message: 'What is the current score?',
+      useGemini: false,
+    });
+    expect(result.answer).toContain('42/2');
+    expect(result.answer).toContain('7.3 overs');
+    expect(result.source).toBe('postgresql');
   });
 
   test('rejects hallucinated numeric claims from LLM and falls back to verified facts', async () => {

@@ -67,6 +67,10 @@ api.interceptors.response.use(
   }
 );
 
+export const aiService = {
+  chat: (payload) => api.post('/ai/chat', payload).then((r) => r.data),
+};
+
 export const authService = {
   signup: (payload) => api.post('/auth/signup', payload).then((r) => r.data),
   login: (payload) => api.post('/auth/login', payload).then((r) => r.data),
@@ -84,7 +88,11 @@ export const matchService = {
   getChat: (id, params = {}) =>
     api.get(`/matches/${id}/chat`, { params }).then((r) => r.data),
   sendChat: (id, text) => api.post(`/matches/${id}/chat`, { text }).then((r) => r.data),
-  askMatch: (id, question) => api.post(`/matches/${id}/ask`, { question }).then((r) => r.data),
+  askMatch: (id, question, conversationId) => {
+    const payload = { question };
+    if (conversationId) payload.conversationId = conversationId;
+    return api.post(`/matches/${id}/ask`, payload).then((r) => r.data);
+  },
   simulate: (id, payload = { action: 'tick' }) => api.post(`/matches/${id}/simulate`, payload).then((r) => r.data),
 };
 

@@ -58,7 +58,7 @@ export function ChatPanel({
   const handleSend = (e) => {
     e.preventDefault();
     const trimmed = text.trim();
-    if (!trimmed || !isAuthenticated || !isLive) return;
+    if (!trimmed || !isAuthenticated || sending) return;
 
     setModFeedback(null);
     setSending(true);
@@ -198,7 +198,7 @@ export function ChatPanel({
             />
             <button
               type="submit"
-              disabled={sending || !text.trim() || !isLive}
+              disabled={sending || !text.trim() || !isAuthenticated}
               className="btn-primary shrink-0 px-3.5 py-2.5"
               aria-label="Send message"
             >

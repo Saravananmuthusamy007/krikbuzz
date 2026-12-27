@@ -1,0 +1,181 @@
+.glowing-moons {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.glowing-moon {
+  position: fixed;
+  width: clamp(40px, 3.4vw, 52px);
+  aspect-ratio: 1;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.glowing-moon:focus-visible {
+  outline: 2px solid rgba(255, 232, 183, 0.9);
+  outline-offset: 5px;
+}
+
+.glowing-moon.is-dragging {
+  z-index: 2;
+  cursor: grabbing;
+}
+
+.glowing-moon__surface {
+  position: absolute;
+  inset: 3px;
+  display: block;
+  overflow: hidden;
+  border: 1px solid rgba(255, 252, 225, 0.95);
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 32% 25%, #fffef0 0 8%, transparent 9%),
+    radial-gradient(circle at 62% 34%, rgba(255, 251, 211, 0.92) 0 5%, transparent 6%),
+    radial-gradient(circle at 44% 66%, rgba(194, 210, 216, 0.38) 0 4%, transparent 5%),
+    radial-gradient(circle at 68% 72%, rgba(183, 201, 209, 0.28) 0 6%, transparent 7%),
+    radial-gradient(circle at 38% 36%, #fff9cb 0%, #fff1a8 40%, #d8e7e8 72%, #9fb7c4 100%);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 3px 2px 5px rgba(255, 255, 255, 0.95),
+    0 0 10px 3px rgba(255, 248, 190, 0.92),
+    0 0 24px 8px rgba(255, 222, 128, 0.52),
+    0 0 42px 12px rgba(167, 212, 255, 0.38);
+  animation:
+    moon-float var(--float-time, 7.8s) ease-in-out infinite,
+    moon-glow var(--glow-time, 5.6s) ease-in-out infinite;
+  transition: transform 180ms ease, box-shadow 220ms ease;
+  will-change: transform, box-shadow;
+}
+
+.glowing-moon__surface::before,
+.glowing-moon__surface::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+  border-radius: inherit;
+}
+
+.glowing-moon__surface::before {
+  background:
+    radial-gradient(circle at 28% 22%, rgba(255, 255, 255, 0.38), transparent 28%),
+    radial-gradient(circle at 72% 68%, rgba(142, 176, 190, 0.12), transparent 24%);
+  opacity: 0.72;
+}
+
+.glowing-moon__surface::after {
+  background:
+    radial-gradient(circle at 32% 24%, rgba(255, 255, 255, 0.28), transparent 38%);
+}
+
+.glowing-moon__surface--1 {
+  --float-time: 7.4s;
+  --glow-time: 5.2s;
+}
+
+.glowing-moon__surface--2 {
+  --float-time: 9.1s;
+  --glow-time: 6.3s;
+  background-size: 138%;
+  background-position: 32% 48%;
+  box-shadow:
+    inset 3px 2px 5px rgba(255, 255, 255, 0.78),
+    inset -8px -5px 10px rgba(5, 10, 17, 0.78),
+    0 0 9px 2px rgba(255, 230, 179, 0.62),
+    0 0 21px 6px rgba(240, 189, 105, 0.26),
+    0 0 29px 6px rgba(162, 214, 255, 0.16);
+}
+
+.glowing-moon__surface--3 {
+  --float-time: 8.5s;
+  --glow-time: 6.8s;
+  background-size: 145%;
+  background-position: 68% 38%;
+}
+
+.glowing-moon.is-dragging .glowing-moon__surface {
+  animation: none;
+  transform: scale(1.14);
+  box-shadow:
+    inset 3px 2px 6px rgba(255, 255, 255, 0.86),
+    inset -8px -5px 10px rgba(5, 10, 17, 0.72),
+    0 0 12px 4px rgba(255, 229, 172, 0.82),
+    0 0 27px 11px rgba(244, 190, 93, 0.42),
+    0 0 34px 10px rgba(163, 218, 255, 0.25);
+}
+
+.glowing-moon__ripple {
+  position: absolute;
+  inset: -2px;
+  border: 1px solid rgba(255, 229, 177, 0.8);
+  border-radius: 50%;
+  pointer-events: none;
+  animation: moon-ripple 680ms ease-out forwards;
+}
+
+@keyframes moon-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes moon-glow {
+  0%,
+  100% {
+    filter: brightness(0.96);
+  }
+  50% {
+    filter: brightness(1.08);
+  }
+}
+
+@keyframes moon-ripple {
+  from {
+    transform: scale(0.88);
+    opacity: 0.9;
+  }
+  to {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+@media (max-width: 1024px) {
+  .glowing-moon {
+    width: 42px;
+  }
+}
+
+@media (max-width: 640px) {
+  .glowing-moon {
+    width: 34px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glowing-moon__surface {
+    animation: none;
+    transition: none;
+  }
+
+  .glowing-moon__ripple {
+    animation-duration: 200ms;
+  }
+}

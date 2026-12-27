@@ -21,6 +21,7 @@ export function Navbar() {
 
   const navItems = [
     { to: '/', label: 'Live', icon: Radio, end: true },
+    { to: '/matches', label: 'Matches', icon: Radio },
     { to: '/matches/demo', label: 'Match Centre', icon: Sparkles },
     { to: '/predictions', label: 'Predictions', icon: Target },
     { to: '/leaderboard', label: 'Leaderboard', icon: Trophy },

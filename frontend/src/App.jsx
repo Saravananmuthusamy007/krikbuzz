@@ -9,16 +9,20 @@ import { MatchCentrePage } from './pages/MatchCentrePage.jsx';
 import { PredictionsPage, LeaderboardPage, ChatPage } from './pages/FeaturePages.jsx';
 import { LoginPage, SignupPage, ProfilePage } from './pages/AuthPages.jsx';
 import { AdminDashboardPage } from './pages/AdminDashboardPage.jsx';
+import { MatchesPage } from './pages/MatchesPage.jsx';
+import { GlowingMoons } from './components/common/GlowingMoons.jsx';
 
 export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
         <div className="min-h-screen flex flex-col bg-navy-950 text-slate-100">
+          <GlowingMoons />
           <Navbar />
           <main className="flex-1">
             <Routes>
               <Route path="/" element={<HomePage />} />
+              <Route path="/matches" element={<MatchesPage />} />
               <Route path="/matches/:id" element={<MatchCentrePage />} />
               <Route path="/predictions" element={<PredictionsPage />} />
               <Route path="/leaderboard" element={<LeaderboardPage />} />

@@ -250,6 +250,16 @@ describe('REST API Contract, Auth, RBAC, Chat & Predictions', () => {
     expect(res.body.grounded).toBe(true);
   });
 
+  test('POST /api/matches/demo/ask accepts short greetings with a null conversation ID', async () => {
+    const res = await request(app)
+      .post('/api/matches/demo/ask')
+      .send({ question: 'Hi', conversationId: null });
+    expect(res.status).toBe(200);
+    expect(typeof res.body.answer).toBe('string');
+    expect(res.body.answer.trim()).not.toBe('');
+    expect(res.body.conversationId).toBeTruthy();
+  });
+
   test('GET /api/matches/demo/balls returns exact { balls: [] } shape', async () => {
     const res = await request(app).get('/api/matches/demo/balls?since=0');
     expect(res.status).toBe(200);

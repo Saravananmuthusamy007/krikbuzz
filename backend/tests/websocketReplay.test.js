@@ -142,6 +142,41 @@ describe('WebSocket Hub — Live Broadcast, Replay, Race Safety & 50 Clients', (
     expect(errors.some((e) => e.code === 'MATCH_NOT_FOUND')).toBe(true);
   });
 
+  test('broadcasts cricket celebrations once to the delivery match room only', async () => {
+    hub.validateMatch = async (matchId) => matchId === 'demo' || matchId === 'other';
+
+    const demoWs = new WebSocket('ws://127.0.0.1:' + port + '/ws?matchId=demo&since=0');
+    const otherWs = new WebSocket('ws://127.0.0.1:' + port + '/ws?matchId=other&since=0');
+    await Promise.all([
+      collectUntilReplayDone(demoWs),
+      collectUntilReplayDone(otherWs),
+    ]);
+
+    const demoCelebrations = [];
+    const otherCelebrations = [];
+    demoWs.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString());
+      if (msg.type === 'cricket_celebration') demoCelebrations.push(msg);
+    });
+    otherWs.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString());
+      if (msg.type === 'cricket_celebration') otherCelebrations.push(msg);
+    });
+
+    const six = makeBall(20, 6);
+    hub.broadcastBall('demo', six);
+    hub.broadcastBall('demo', six);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(demoCelebrations).toHaveLength(1);
+    expect(demoCelebrations[0].payload.kind).toBe('six');
+    expect(demoCelebrations[0].payload.title).toBe('SIX!');
+    expect(otherCelebrations).toHaveLength(0);
+
+    demoWs.close();
+    otherWs.close();
+  });
+
   test('accepts a valid short-lived ticket and rejects invalid ticket authentication', async () => {
     const validTicket = signWsTicket({
       id: 'fan-1',
@@ -330,6 +365,48 @@ describe('WebSocket Hub — Live Broadcast, Replay, Race Safety & 50 Clients', (
     });
     expect(realHistory.payload.messages[0].matchId).toBe('cric_real');
     realWs.close();
+  });
+
+  test('broadcasts authenticated emoji reactions only in the same match room', async () => {
+    const ticket = signWsTicket({ id: 'fan-reaction', name: 'Reaction Fan', role: 'fan' });
+    const sender = new WebSocket(
+      `ws://127.0.0.1:${port}/ws?matchId=demo&ticket=${encodeURIComponent(ticket)}`
+    );
+    const receiver = new WebSocket(
+      `ws://127.0.0.1:${port}/ws?matchId=demo&ticket=${encodeURIComponent(ticket)}`
+    );
+
+    await Promise.all([collectUntilReplayDone(sender), collectUntilReplayDone(receiver)]);
+
+    const received = [];
+    const allReceived = new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Reaction was not received')), 3000);
+      receiver.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'new_match_reaction') {
+          received.push(msg);
+          if (received.length === 2) {
+            clearTimeout(timeout);
+            resolve(received);
+          }
+        }
+      });
+    });
+
+    sender.send(JSON.stringify({ type: 'send_match_reaction', payload: { matchId: 'demo', emoji: '🔥' } }));
+    sender.send(JSON.stringify({ type: 'send_match_reaction', payload: { matchId: 'demo', emoji: '🔥' } }));
+
+    const reactions = await allReceived;
+    expect(reactions).toHaveLength(2);
+    expect(reactions.every((reaction) =>
+      reaction.payload.matchId === 'demo' &&
+      reaction.payload.emoji === '🔥' &&
+      reaction.payload.userId === 'fan-reaction' &&
+      Boolean(reaction.payload.reactionId)
+    )).toBe(true);
+
+    sender.close();
+    receiver.close();
   });
 
   test('fans out live deliveries to 50 simultaneous clients under 1 second with no loss', async () => {

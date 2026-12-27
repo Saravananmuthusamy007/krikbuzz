@@ -25,7 +25,7 @@ function mergeChatMessages(...lists) {
  * keeps balls, commentary, scorecard, leaderboard, and chat live in sync.
  */
 export function useLiveMatch(matchId = 'demo') {
-  const { isAuthenticated, getWsTicket } = useAuth();
+  const { isAuthenticated, getWsTicket, user } = useAuth();
 
   const [scorecard, setScorecard] = useState(null);
   const [balls, setBalls] = useState([]);
@@ -39,6 +39,8 @@ export function useLiveMatch(matchId = 'demo') {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [wsStatus, setWsStatus] = useState({ status: 'connecting', lastSeq: 0, attempts: 0 });
+  const [reactionBursts, setReactionBursts] = useState([]);
+  const [celebrationBursts, setCelebrationBursts] = useState([]);
 
   const wsRef = useRef(null);
   const refreshTimerRef = useRef(null);
@@ -111,6 +113,8 @@ export function useLiveMatch(matchId = 'demo') {
     setChatError(null);
     setTypingUsers([]);
     setChatHistoryLoading(true);
+    setReactionBursts([]);
+    setCelebrationBursts([]);
 
     async function init() {
       const initialSeq = await reloadAll();
@@ -185,6 +189,52 @@ export function useLiveMatch(matchId = 'demo') {
             setChatHistoryLoading(false);
           } else if (event.type === 'chat:error' && event.payload) {
             setChatError(event.payload);
+          } else if (event.type === 'chat:message_ack' && event.payload) {
+            setMessages((prev) =>
+              prev.map((message) =>
+                message.clientMessageId === event.payload.clientMessageId
+                  ? {
+                      ...message,
+                      id: event.payload.id,
+                      createdAt: event.payload.createdAt || message.createdAt,
+                      pending: false,
+                    }
+                  : message
+              )
+            );
+          } else if (
+            event.type === 'new_match_reaction' &&
+            event.payload?.emoji &&
+            event.payload.matchId === matchId
+          ) {
+            const burst = {
+              id: event.payload.reactionId,
+              emoji: event.payload.emoji,
+              left: 8 + Math.random() * 84,
+              delay: Math.random() * 0.25,
+            };
+            setReactionBursts((prev) => [...prev.slice(-11), burst]);
+            setTimeout(() => {
+              setReactionBursts((prev) => prev.filter((item) => item.id !== burst.id));
+            }, 2600);
+          } else if (
+            event.type === 'cricket_celebration' &&
+            event.payload?.matchId === matchId
+          ) {
+            const burst = {
+              id: `celebration-${event.payload.deliveryId}-${event.payload.kind}`,
+              kind: event.payload.kind,
+              title: event.payload.title,
+              emojis: event.payload.emojis || [],
+              deliveryId: event.payload.deliveryId,
+            };
+            setCelebrationBursts((prev) => [
+              ...prev.filter((item) => item.id !== burst.id).slice(-5),
+              burst,
+            ]);
+            setTimeout(() => {
+              setCelebrationBursts((prev) => prev.filter((item) => item.id !== burst.id));
+            }, event.payload.kind === 'six' ? 4200 : 3400);
           } else if (event.type === 'chat:typing' && event.payload?.userId) {
             const { userId, senderName } = event.payload;
             setTypingUsers((prev) => {
@@ -267,8 +317,28 @@ export function useLiveMatch(matchId = 'demo') {
       });
       return false;
     }
+    setMessages((prev) =>
+      mergeChatMessages(prev, [
+        {
+          id: `pending-${clientMessageId}`,
+          clientMessageId,
+          matchId,
+          userId: user?.id,
+          senderName: user?.name || 'You',
+          userName: user?.name || 'You',
+          userRole: user?.role,
+          text,
+          createdAt: new Date().toISOString(),
+          pending: true,
+        },
+      ]).slice(-120)
+    );
     return true;
-  }, []);
+  }, [matchId, user]);
+
+  const sendReaction = useCallback((emoji) => {
+    return wsRef.current?.sendEvent('send_match_reaction', { matchId, emoji }) || false;
+  }, [matchId]);
 
   const sendTyping = useCallback(() => {
     wsRef.current?.sendTyping();
@@ -327,6 +397,9 @@ export function useLiveMatch(matchId = 'demo') {
     refreshScorecard,
     refreshLeaderboard,
     reconnectNow,
+    reactionBursts,
+    celebrationBursts,
+    sendReaction,
     sendChat,
     sendTyping,
     stopTyping,

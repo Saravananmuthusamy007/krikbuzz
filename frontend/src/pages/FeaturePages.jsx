@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useLiveMatch } from '../hooks/useLiveMatch.js';
+import { matchService, realMatchService } from '../services/api.js';
 import { PredictionPanel } from '../components/predictions/PredictionPanel.jsx';
 import { LeaderboardPanel } from '../components/leaderboard/LeaderboardPanel.jsx';
 import { ChatPanel } from '../components/chat/ChatPanel.jsx';
@@ -65,7 +66,38 @@ export function LeaderboardPage() {
 }
 
 export function ChatPage() {
-  const { messages, loading, error, wsStatus, reloadAll, reconnectNow } = useLiveMatch('demo');
+  const [selectedMatchId, setSelectedMatchId] = useState('demo');
+  const [matchOptions, setMatchOptions] = useState([]);
+  useEffect(() => {
+    Promise.all([matchService.listMatches(), realMatchService.listCurrentMatches(0).catch(() => ({ matches: [] }))])
+      .then(([stored, real]) => {
+        const unique = new Map();
+        for (const match of [...(stored.matches || []), ...(real.matches || [])]) {
+          unique.set(match.id || `cric_${match.externalId}`, match);
+        }
+        setMatchOptions(Array.from(unique.values()));
+      })
+      .catch(() => setMatchOptions([{ id: 'demo', name: 'Mumbai Mavericks vs Bengaluru Strikers' }]));
+  }, []);
+
+  const {
+    messages,
+    loading,
+    error,
+    wsStatus,
+    reloadAll,
+    reconnectNow,
+    sendChat,
+    sendTyping,
+    stopTyping,
+    chatError,
+    clearChatError,
+    typingUsers,
+    chatHistoryLoading,
+    chatCursor,
+    loadOlderMessages,
+    scorecard,
+  } = useLiveMatch(selectedMatchId);
 
   if (loading && messages.length === 0) return <LoadingSpinner label="Connecting to fan chat..." />;
   if (error && messages.length === 0) return <ErrorState message={error} onRetry={reloadAll} />;
@@ -78,9 +110,61 @@ export function ChatPage() {
         wsStatus={wsStatus}
         onReconnect={reconnectNow}
       />
+      {matchOptions.length > 0 && (
+        <div className="card p-3 flex flex-wrap items-center gap-3">
+          <label className="text-xs font-bold uppercase tracking-wider text-slate-400" htmlFor="chat-match">
+            Match room
+          </label>
+          <select
+            id="chat-match"
+            value={selectedMatchId}
+            onChange={async (event) => {
+              const nextId = event.target.value;
+              const match = matchOptions.find((item) => (item.id || `cric_${item.externalId}`) === nextId);
+              if (match?.externalId && match.source === 'cricketdata') {
+                try {
+                  const synced = await realMatchService.getMatchInfo(match.externalId);
+                  setSelectedMatchId(synced.matchId || nextId);
+                  return;
+                } catch {
+                  return;
+                }
+              }
+              setSelectedMatchId(nextId);
+            }}
+            className="input-field flex-1 min-w-[220px]"
+          >
+            {matchOptions.map((match) => (
+              <option key={match.id || match.externalId} value={match.id || `cric_${match.externalId}`}>
+                {match.name || `${match.homeTeam || match.home_team} vs ${match.awayTeam || match.away_team}`}
+              </option>
+            ))}
+          </select>
+          {scorecard?.match && (
+            <span className="text-xs font-mono text-slate-300">
+              {scorecard.match.battingTeam}: {scorecard.match.totalRuns}/{scorecard.match.totalWickets}
+              {' '}({scorecard.match.currentOver})
+            </span>
+          )}
+        </div>
+      )}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <ChatPanel matchId="demo" messages={messages} />
-        <AskMatchPanel matchId="demo" />
+        <ChatPanel
+          matchId={selectedMatchId}
+          messages={messages}
+          wsStatus={wsStatus}
+          sendChat={sendChat}
+          sendTyping={sendTyping}
+          stopTyping={stopTyping}
+          chatError={chatError}
+          clearChatError={clearChatError}
+          typingUsers={typingUsers}
+          chatHistoryLoading={chatHistoryLoading}
+          chatCursor={chatCursor}
+          loadOlderMessages={loadOlderMessages}
+          loading={loading}
+        />
+        <AskMatchPanel matchId={selectedMatchId} />
       </div>
     </div>
   );

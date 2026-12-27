@@ -11,6 +11,7 @@ import {
   deriveActivePlayers,
 } from '../src/simulator/simulatorService.js';
 import { getRosterForTeam } from '../src/simulator/roster.js';
+import { getCricketCelebration } from '../src/websocket/wsHub.js';
 
 describe('Score Calculation Service', () => {
   test('formats overs using legal balls only', () => {
@@ -167,5 +168,13 @@ describe('Simulator Pure Logic', () => {
       away
     );
     expect(afterWicket.batsman).toBe(home.batters[2]);
+  });
+
+  test('derives cricket celebrations only from verified delivery fields', () => {
+    expect(getCricketCelebration({ batterRuns: 4, isWicket: false }).kind).toBe('four');
+    expect(getCricketCelebration({ batterRuns: 6, isWicket: false }).kind).toBe('six');
+    expect(getCricketCelebration({ batterRuns: 0, isWicket: true, wicketType: 'run out' }).kind).toBe('wicket');
+    expect(getCricketCelebration({ batterRuns: 1, isWicket: false })).toBeNull();
+    expect(getCricketCelebration({ batterRuns: 0, extraRuns: 1, extraType: 'wide', isWicket: false })).toBeNull();
   });
 });

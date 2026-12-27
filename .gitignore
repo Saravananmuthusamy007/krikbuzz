@@ -41,3 +41,7 @@ Thumbs.db
 .pgdata/
 tmp/
 *.tmp
+
+# Environment example files should remain trackable
+!.env.example
+!.env.sample
